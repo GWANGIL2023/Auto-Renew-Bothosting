@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-import os, re, sys, time, random, requests, subprocess,ctypes
+import os, re, sys, time, random, json, requests, subprocess, ctypes
 from seleniumbase import SB
 
 # 环境变量配置(可以直接私库在双引号里填写)
@@ -16,19 +16,18 @@ if not (EMAIL and PASSWORD):
     print("ℹ️ 未配置 EMAIL 和 PASSWORD,脚本终止。")
     sys.exit(1)
 
-# 截图目录（工作流会把它作为 artifact 上传）
+# 截图目录
 SHOT_DIR = os.path.join(os.getcwd(), "screenshots")
-LAST_SCREENSHOT = None
+SHOTS = []  # 本次运行按顺序保存的所有截图
 
 def shot(sb, name: str):
     """保存当前页面截图到 screenshots/<name>.png，失败只告警不影响主流程"""
-    global LAST_SCREENSHOT
     try:
         os.makedirs(SHOT_DIR, exist_ok=True)
         path = os.path.join(SHOT_DIR, name)
         ok = sb.driver.save_screenshot(path)
         if ok:
-            LAST_SCREENSHOT = path
+            SHOTS.append(path)
             print(f"📷 截图已保存: screenshots/{name}")
             return path
         print(f"⚠️ 截图失败: {name}")
@@ -36,34 +35,86 @@ def shot(sb, name: str):
         print(f"⚠️ 截图异常({name}): {type(e).__name__}: {e}")
     return None
 
-# 发送tg通知
-def send_telegram_message(message: str, photo: str = None):
+def _send_photos_group(base_url: str, photos: list, caption: str) -> bool:
+    """用 sendMediaGroup 一次发送多张截图(最多 10 张一组)，caption 放在第一张上"""
+    handles = []
+    try:
+        media = []
+        files = {}
+        for i, p in enumerate(photos):
+            fh = open(p, "rb")
+            handles.append(fh)
+            fname = f"photo{i}"
+            files[fname] = (os.path.basename(p), fh, "image/png")
+            item = {"type": "photo", "media": f"attach://{fname}"}
+            if i == 0 and caption:
+                item["caption"] = caption[:1024]
+            media.append(item)
+        resp = requests.post(
+            f"{base_url}/sendMediaGroup",
+            data={"chat_id": TG_CHAT_ID, "media": json.dumps(media)},
+            files=files,
+            timeout=60,
+        )
+        return resp.ok and isinstance(resp.json(), list)
+    except Exception as e:
+        print(f"⚠️ Telegram sendMediaGroup 异常: {e}")
+        return False
+    finally:
+        for fh in handles:
+            try:
+                fh.close()
+            except Exception:
+                pass
+
+def _send_single_photo(base_url: str, photo: str, caption: str = "") -> bool:
+    try:
+        with open(photo, "rb") as f:
+            data = {"chat_id": TG_CHAT_ID}
+            if caption:
+                data["caption"] = caption[:1024]
+            resp = requests.post(
+                f"{base_url}/sendPhoto",
+                data=data,
+                files={"photo": f},
+                timeout=30,
+            )
+        return resp.ok and resp.json().get("ok")
+    except Exception as e:
+        print(f"⚠️ Telegram sendPhoto 异常: {e}")
+        return False
+
+# 发送tg通知(附带本次运行的全部截图)
+def send_telegram_message(message: str):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
         print("⚠️ Telegram 未配置，跳过通知")
         return
     base = f"https://api.telegram.org/bot{TG_BOT_TOKEN}"
-    photo = photo or LAST_SCREENSHOT
-    # 优先带最新截图发送(sendPhoto)，失败再退回纯文本
-    if photo and os.path.isfile(photo):
-        try:
-            with open(photo, "rb") as f:
-                resp = requests.post(
-                    f"{base}/sendPhoto",
-                    data={"chat_id": TG_CHAT_ID, "caption": message[:1024]},
-                    files={"photo": f},
-                    timeout=30,
-                )
-            if resp.ok and resp.json().get("ok"):
-                print(f"✅ Telegram 通知已发送(含截图: {os.path.basename(photo)})")
-                return
-            print(f"⚠️ Telegram sendPhoto 失败(HTTP {resp.status_code})，改用纯文本发送")
-        except Exception as e:
-            print(f"⚠️ Telegram 发送图片异常: {e}，改用纯文本发送")
+    photos = [p for p in SHOTS if os.path.isfile(p)]
+
+    sent_any_photo = False
+    if photos:
+        # 先尝试相册发送(每 10 张一组)，失败则逐张发送
+        for start in range(0, len(photos), 10):
+            chunk = photos[start:start + 10]
+            caption = message if start == 0 else ""
+            if _send_photos_group(base, chunk, caption):
+                sent_any_photo = True
+            else:
+                for i, p in enumerate(chunk):
+                    cap = message if (start == 0 and i == 0) else ""
+                    if _send_single_photo(base, p, cap):
+                        sent_any_photo = True
+        if sent_any_photo:
+            print(f"✅ Telegram 通知已发送(含 {len(photos)} 张截图)")
+            return
+        print("⚠️ Telegram 图片发送均失败，改用纯文本发送")
+
     try:
         resp = requests.post(f"{base}/sendMessage",
                              json={"chat_id": TG_CHAT_ID, "text": message}, timeout=10)
         if resp.ok and resp.json().get("ok"):
-            print("✅ Telegram 通知已发送")
+            print("✅ Telegram 通知已发送(纯文本)")
         else:
             print(f"❌ Telegram 发送失败: HTTP {resp.status_code} {resp.text[:200]}")
     except Exception as e:
