@@ -30,11 +30,6 @@
 3：去actions菜单手动试运行工作流,根据自己的服务到期日期自行在[renew.yml](.github/workflows/renew.yml)里调整cron运行时间
 
 
-## 运行截图
-* 每次运行会在关键步骤自动截图（登录页、填表、Turnstile、账单页、续期弹窗、刷新后结果等）
-* 若配置了 Telegram，通知会把本次运行的全部截图以相册（`sendMediaGroup`，每 10 张一组）形式发送；相册失败逐张发送，图片全失败才退回纯文本
-* 未配置 Telegram 时截图仅保存在运行环境的 `screenshots/` 目录，不会上传
-
 ## 注意事项
 * 必填变量必须要填写
 * NODE_LINK支持的代理协议有：vmess,vless,hysteria2,tuic,anytls,socks5等

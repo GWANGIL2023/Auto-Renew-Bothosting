@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-import os, re, sys, time, random, json, requests, subprocess, ctypes
+import os, re, sys, time, random, requests, subprocess,ctypes
 from seleniumbase import SB
 
 # 环境变量配置(可以直接私库在双引号里填写)
@@ -16,107 +16,15 @@ if not (EMAIL and PASSWORD):
     print("ℹ️ 未配置 EMAIL 和 PASSWORD,脚本终止。")
     sys.exit(1)
 
-# 截图目录
-SHOT_DIR = os.path.join(os.getcwd(), "screenshots")
-SHOTS = []  # 本次运行按顺序保存的所有截图
-
-def shot(sb, name: str):
-    """保存当前页面截图到 screenshots/<name>.png，失败只告警不影响主流程"""
-    try:
-        os.makedirs(SHOT_DIR, exist_ok=True)
-        path = os.path.join(SHOT_DIR, name)
-        ok = sb.driver.save_screenshot(path)
-        if ok:
-            SHOTS.append(path)
-            print(f"📷 截图已保存: screenshots/{name}")
-            return path
-        print(f"⚠️ 截图失败: {name}")
-    except Exception as e:
-        print(f"⚠️ 截图异常({name}): {type(e).__name__}: {e}")
-    return None
-
-def _send_photos_group(base_url: str, photos: list, caption: str) -> bool:
-    """用 sendMediaGroup 一次发送多张截图(最多 10 张一组)，caption 放在第一张上"""
-    handles = []
-    try:
-        media = []
-        files = {}
-        for i, p in enumerate(photos):
-            fh = open(p, "rb")
-            handles.append(fh)
-            fname = f"photo{i}"
-            files[fname] = (os.path.basename(p), fh, "image/png")
-            item = {"type": "photo", "media": f"attach://{fname}"}
-            if i == 0 and caption:
-                item["caption"] = caption[:1024]
-            media.append(item)
-        resp = requests.post(
-            f"{base_url}/sendMediaGroup",
-            data={"chat_id": TG_CHAT_ID, "media": json.dumps(media)},
-            files=files,
-            timeout=60,
-        )
-        return resp.ok and isinstance(resp.json(), list)
-    except Exception as e:
-        print(f"⚠️ Telegram sendMediaGroup 异常: {e}")
-        return False
-    finally:
-        for fh in handles:
-            try:
-                fh.close()
-            except Exception:
-                pass
-
-def _send_single_photo(base_url: str, photo: str, caption: str = "") -> bool:
-    try:
-        with open(photo, "rb") as f:
-            data = {"chat_id": TG_CHAT_ID}
-            if caption:
-                data["caption"] = caption[:1024]
-            resp = requests.post(
-                f"{base_url}/sendPhoto",
-                data=data,
-                files={"photo": f},
-                timeout=30,
-            )
-        return resp.ok and resp.json().get("ok")
-    except Exception as e:
-        print(f"⚠️ Telegram sendPhoto 异常: {e}")
-        return False
-
-# 发送tg通知(附带本次运行的全部截图)
+# 发送tg通知
 def send_telegram_message(message: str):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
         print("⚠️ Telegram 未配置，跳过通知")
         return
-    base = f"https://api.telegram.org/bot{TG_BOT_TOKEN}"
-    photos = [p for p in SHOTS if os.path.isfile(p)]
-
-    sent_any_photo = False
-    if photos:
-        # 先尝试相册发送(每 10 张一组)，失败则逐张发送
-        for start in range(0, len(photos), 10):
-            chunk = photos[start:start + 10]
-            caption = message if start == 0 else ""
-            if _send_photos_group(base, chunk, caption):
-                sent_any_photo = True
-            else:
-                for i, p in enumerate(chunk):
-                    cap = message if (start == 0 and i == 0) else ""
-                    if _send_single_photo(base, p, cap):
-                        sent_any_photo = True
-        if sent_any_photo:
-            print(f"✅ Telegram 通知已发送(含 {len(photos)} 张截图)")
-            return
-        print("⚠️ Telegram 图片发送均失败，改用纯文本发送")
-
+    url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
     try:
-        resp = requests.post(f"{base}/sendMessage",
-                             json={"chat_id": TG_CHAT_ID, "text": message}, timeout=10)
-        if resp.ok and resp.json().get("ok"):
-            print("✅ Telegram 通知已发送(纯文本)")
-        else:
-            print(f"❌ Telegram 发送失败: HTTP {resp.status_code} {resp.text[:200]}")
+        requests.post(url, json={"chat_id": TG_CHAT_ID, "text": message}, timeout=10)
+        print("✅ Telegram 通知已发送")
     except Exception as e:
         print(f"❌ Telegram 发送失败: {e}")
 
@@ -467,7 +375,6 @@ def main():
                 sb.open(f"{BASE_URL}/login")
                 sb.wait_for_ready_state_complete()
                 sb.sleep(3)
-                shot(sb, "01_login_page.png")
                 sb.click('button[type="submit"]') # 点击 Continue with email 按钮
                 sb.sleep(12)  # 等待页面加载
                 print(f"📧 填写邮箱...")
@@ -476,7 +383,6 @@ def main():
                 print(f"🔑 填写密码...")
                 sb.input('input[type="password"]', PASSWORD)
                 sb.sleep(3)
-                shot(sb, "02_login_form_filled.png")
 
                 if wait_turnstile_present(sb):
                     if not handle_turnstile(sb):
@@ -489,17 +395,14 @@ def main():
                         # sb.save_screenshot("turnstile_failed.png")
                 else:
                     print("ℹ️ 未检测到 Turnstile")
-                shot(sb, "03_login_turnstile.png")
                 sb.sleep(1)
                 sb.click('button[type="submit"]') # 点击登录按钮
                 print("🖱️ 提交登录按钮")
                 sb.sleep(6)  # 等待页面加载
                 sb.wait_for_ready_state_complete()
-                shot(sb, "04_after_login_submit.png")
                 sb.open(f"{BASE_URL}/dash/billings")
                 sb.wait_for_ready_state_complete()
                 sb.sleep(3)
-                shot(sb, "05_billings.png")
                 current_url = sb.get_current_url()
                 current_title = sb.get_title()
                 print(f"📝 当前URL: {current_url}, Title: {current_title}")
@@ -511,7 +414,6 @@ def main():
                     print(f"❌ Password 登录后仍未到达账单页，当前URL: {current_url}")
             except Exception as e:
                     print(f"❌ Password 登录过程异常: {type(e).__name__}: {str(e)[:150]}")
-                    shot(sb, "04_login_exception.png")
 
         if not login_ok:
             send_telegram_message(format_notification("❌ 登录失败", error="Password 登录失败"))
@@ -564,16 +466,13 @@ def main():
                 sb.sleep(15)  # 等待模态框加载，可能因网络因素加载慢
             except Exception as e:
                 print(f"❌ 点击外部按钮失败: {e}")
-                shot(sb, "06_renew_click_failed.png")
                 send_telegram_message(format_notification("❌ 续期失败", error="点击外部续期按钮出错"))
                 return
-            shot(sb, "06_renew_modal.png")
 
             # 处理弹窗中的 Turnstile
             turnstile_passed = True  # 未检测到 Turnstile 时视为无需验证
             if wait_turnstile_present(sb):
                 turnstile_passed = handle_turnstile(sb)
-                shot(sb, "07_modal_turnstile.png")
                 if not turnstile_passed:
                     print("❌ Turnstile 验证失败，尝试兜底点击...")
                     try:
@@ -605,12 +504,10 @@ def main():
                 print(f"续期按钮点击失败: {e}")
 
             sb.sleep(5)
-            shot(sb, "08_after_renew_click.png")
             sb.refresh()
             print("⏳ 等待新的过期时间...")
             sb.wait_for_ready_state_complete()
             sb.sleep(3)
-            shot(sb, "09_after_refresh.png")
 
             # 提取新的到期日期和倒计时
             try:
