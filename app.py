@@ -503,7 +503,7 @@ def main():
             except Exception as e:
                 print(f"续期按钮点击失败: {e}")
 
-            sb.sleep(10)
+            sb.sleep(30)
             sb.refresh()
             print("⏳ 等待新的过期时间...")
             sb.wait_for_ready_state_complete()
